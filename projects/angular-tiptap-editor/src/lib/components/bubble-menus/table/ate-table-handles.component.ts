@@ -39,11 +39,14 @@ import {
   type AteTableHandleKind,
   type AteTableHandleTarget,
   runTableHandleAction,
+  runTableHandleMove,
   selectTableHandleTarget,
   selectionTableCell,
   tableCellAtDOM,
   tableHandleActionState,
+  tableHandleMoveState,
   tableHandleSpan,
+  tableMoveBoundaries,
   tableRowPos,
 } from "../../../extensions/ate-table-handles.extension";
 import {
@@ -94,6 +97,28 @@ interface AteTablePreview {
   edge: "start" | "end";
 }
 
+interface AteTableDrag {
+  boundary: number | null;
+  source: AteBox;
+  ghost: AteBox;
+  bar: AteBox | null;
+}
+
+interface AteDragGap {
+  boundary: number;
+  at: number;
+}
+
+interface AteDragStart {
+  target: AteTableHandleTarget;
+  x: number;
+  y: number;
+  moved: boolean;
+  cancelled: boolean;
+  source: AteBox | null;
+  gaps: AteDragGap[];
+}
+
 interface AteHandleMenuItem {
   id: string;
   label: string;
@@ -127,6 +152,8 @@ interface AteMenuSettings {
 }
 
 const HIDE_DELAY = 250;
+
+const DRAG_THRESHOLD = 4;
 
 const CONTEXT_MENU_GRACE = 1000;
 
@@ -339,6 +366,7 @@ function sameCell(a: AteTableCell | null, b: AteTableCell | null): boolean {
           [style.left.px]="l.table.left - 7"
           [style.top.px]="l.row.top + l.row.height / 2 - 10"
           (mousedown)="$event.preventDefault()"
+          (pointerdown)="onHandlePointerDown($event, 'row')"
           (click)="toggleMenu('row')"
           (focus)="onHandleFocus()"
           (keydown)="onHandleKeyDown($event, 'row')">
@@ -375,6 +403,7 @@ function sameCell(a: AteTableCell | null, b: AteTableCell | null): boolean {
           [style.left.px]="l.column.left + l.column.width / 2 - 10"
           [style.top.px]="l.table.top - 7"
           (mousedown)="$event.preventDefault()"
+          (pointerdown)="onHandlePointerDown($event, 'column')"
           (click)="toggleMenu('column')"
           (focus)="onHandleFocus()"
           (keydown)="onHandleKeyDown($event, 'column')">
@@ -423,6 +452,31 @@ function sameCell(a: AteTableCell | null, b: AteTableCell | null): boolean {
           <ate-icon name="blockAdd" />
         </button>
       }
+    }
+    @if (drag(); as d) {
+      <div
+        class="ate-table-drag-source"
+        data-ate-table-drag="source"
+        [style.left.px]="d.source.left"
+        [style.top.px]="d.source.top"
+        [style.width.px]="d.source.width"
+        [style.height.px]="d.source.height"></div>
+      @if (d.bar; as bar) {
+        <div
+          class="ate-table-preview is-insert"
+          data-ate-table-drag="target"
+          [style.left.px]="bar.left"
+          [style.top.px]="bar.top"
+          [style.width.px]="bar.width"
+          [style.height.px]="bar.height"></div>
+      }
+      <div
+        class="ate-table-drag-ghost"
+        data-ate-table-drag="ghost"
+        [style.left.px]="d.ghost.left"
+        [style.top.px]="d.ghost.top"
+        [style.width.px]="d.ghost.width"
+        [style.height.px]="d.ghost.height"></div>
     }
     <span hidden [id]="gapReasonIds.row">{{ t().filteredHeader }}</span>
     <span hidden [id]="gapReasonIds.column">{{ t().filteredInsertColumn }}</span>
@@ -506,11 +560,28 @@ function sameCell(a: AteTableCell | null, b: AteTableCell | null): boolean {
       .ate-table-handle.is-row {
         width: 14px;
         height: 20px;
+        touch-action: none;
       }
 
       .ate-table-handle.is-column {
         width: 20px;
         height: 14px;
+        touch-action: none;
+      }
+
+      .ate-table-drag-source {
+        position: absolute;
+        background: var(--ate-table-drag-source-background);
+        pointer-events: none;
+      }
+
+      .ate-table-drag-ghost {
+        position: absolute;
+        box-sizing: border-box;
+        border: 1px solid var(--ate-table-handle-active-background);
+        background: var(--ate-table-drag-ghost-background);
+        box-shadow: var(--ate-table-drag-ghost-shadow);
+        pointer-events: none;
       }
 
       .ate-table-handle.is-column .ate-icon {
@@ -700,6 +771,7 @@ export class AteTableHandlesComponent implements AfterViewInit, OnDestroy {
   readonly layout = signal<AteHandlesLayout | null>(null);
   readonly menu = signal<AteTableHandleTarget | null>(null);
   readonly preview = signal<AteTablePreview | null>(null);
+  readonly drag = signal<AteTableDrag | null>(null);
   private readonly version = signal(0);
 
   readonly rowGapPreview: AteTablePreview = { kind: "insert", band: "row", edge: "end" };
@@ -766,6 +838,8 @@ export class AteTableHandlesComponent implements AfterViewInit, OnDestroy {
   private hideTimeout: ReturnType<typeof setTimeout> | null = null;
   private focusTimeout: ReturnType<typeof setTimeout> | null = null;
   private measureFrame: number | null = null;
+  private dragStart: AteDragStart | null = null;
+  private suppressClick = false;
 
   constructor() {
     effect(onCleanup => {
@@ -834,7 +908,7 @@ export class AteTableHandlesComponent implements AfterViewInit, OnDestroy {
 
   toggleMenu(kind: AteTableHandleKind) {
     const cell = this.hovered();
-    if (!cell) {
+    if (!cell || this.suppressClick) {
       return;
     }
     if (this.menu()?.kind === kind) {
@@ -892,6 +966,31 @@ export class AteTableHandlesComponent implements AfterViewInit, OnDestroy {
       event.preventDefault();
       this.act({ kind, tablePos: cell.tablePos, index: cell.row }, "delete");
     }
+  }
+
+  onHandlePointerDown(event: PointerEvent, kind: "row" | "column") {
+    const cell = this.hovered();
+    if (event.button !== 0 || !cell || this.dragStart) {
+      return;
+    }
+    const index = kind === "row" ? cell.row : cell.col;
+    const target = { kind, tablePos: cell.tablePos, index };
+    if (!tableHandleMoveState(this.editor().state, target).enabled) {
+      return;
+    }
+    this.dragStart = {
+      target,
+      x: event.clientX,
+      y: event.clientY,
+      moved: false,
+      cancelled: false,
+      source: null,
+      gaps: [],
+    };
+    document.addEventListener("pointermove", this.onDragMove);
+    document.addEventListener("pointerup", this.onDragEnd);
+    document.addEventListener("pointercancel", this.onDragEnd);
+    document.addEventListener("keydown", this.onDragKeyDown, true);
   }
 
   onMenuKeyDown(event: KeyboardEvent) {
@@ -972,9 +1071,151 @@ export class AteTableHandlesComponent implements AfterViewInit, OnDestroy {
     this.trackPointer(event);
   };
 
+  private onDragMove = (event: PointerEvent) => {
+    const start = this.dragStart;
+    if (!start || start.cancelled) {
+      return;
+    }
+    if (!start.moved) {
+      if (Math.hypot(event.clientX - start.x, event.clientY - start.y) < DRAG_THRESHOLD) {
+        return;
+      }
+      if (!this.beginDrag(start)) {
+        this.endDrag();
+        return;
+      }
+      start.moved = true;
+    }
+    this.updateDrag(start, event);
+  };
+
+  private onDragEnd = (event: PointerEvent) => {
+    const start = this.dragStart;
+    const drag = this.drag();
+    this.endDrag();
+    if (!start?.moved) {
+      return;
+    }
+    this.suppressClick = true;
+    setTimeout(() => (this.suppressClick = false));
+    const editor = this.editor();
+    if (event.type === "pointerup" && drag && drag.boundary !== null && !editor.isDestroyed) {
+      runTableHandleMove(editor.view, start.target, drag.boundary);
+      editor.view.focus();
+    }
+  };
+
+  private onDragKeyDown = (event: KeyboardEvent) => {
+    const start = this.dragStart;
+    if (event.key === "Escape" && start?.moved && !start.cancelled) {
+      event.preventDefault();
+      event.stopPropagation();
+      start.cancelled = true;
+      this.drag.set(null);
+    }
+  };
+
+  private beginDrag(start: AteDragStart): boolean {
+    const editor = this.editor();
+    const layout = this.layout();
+    const { target } = start;
+    const table = tableAt(editor.state.doc, target.tablePos);
+    if (editor.isDestroyed || !layout || !table) {
+      return false;
+    }
+    const { view } = editor;
+    const byRow = target.kind === "row";
+    const map = TableMap.get(table);
+    const size = byRow ? map.height : map.width;
+    const rects = Array.from({ length: size }, (_, index) =>
+      byRow
+        ? (rowElement(view, table, target.tablePos, index)?.getBoundingClientRect() ?? null)
+        : columnRect(view, table, target.tablePos, index)
+    );
+    const edge = (boundary: number): number | null => {
+      const rect = rects[Math.min(boundary, size - 1)];
+      if (!rect) {
+        return null;
+      }
+      if (boundary < size) {
+        return byRow ? rect.top : rect.left;
+      }
+      return byRow ? rect.bottom : rect.right;
+    };
+    const gaps = tableMoveBoundaries(editor.state, target).flatMap(boundary => {
+      const at = edge(boundary);
+      return at === null ? [] : [{ boundary, at }];
+    });
+    const rect = rects[target.index];
+    if (!rect || gaps.length === 0) {
+      return false;
+    }
+    const origin = this.host.nativeElement.getBoundingClientRect();
+    start.gaps = gaps;
+    start.source = byRow
+      ? {
+          left: layout.table.left,
+          top: rect.top - origin.top,
+          width: layout.table.width,
+          height: rect.height,
+        }
+      : {
+          left: rect.left - origin.left,
+          top: layout.table.top,
+          width: rect.width,
+          height: layout.table.height,
+        };
+    this.closeMenu(null);
+    this.preview.set(null);
+    return true;
+  }
+
+  private updateDrag(start: AteDragStart, event: PointerEvent) {
+    const { source, gaps, target } = start;
+    const layout = this.layout();
+    if (!source || !layout || gaps.length === 0) {
+      return;
+    }
+    const byRow = target.kind === "row";
+    const pointer = byRow ? event.clientY : event.clientX;
+    const delta = pointer - (byRow ? start.y : start.x);
+    const nearest = gaps.reduce((best, gap) =>
+      Math.abs(gap.at - pointer) < Math.abs(best.at - pointer) ? gap : best
+    );
+    const stays = nearest.boundary === target.index || nearest.boundary === target.index + 1;
+    const origin = this.host.nativeElement.getBoundingClientRect();
+    const { table } = layout;
+    const clamp = (value: number, min: number, max: number) => Math.min(Math.max(value, min), max);
+    const ghost = byRow
+      ? {
+          ...source,
+          top: clamp(source.top + delta, table.top, table.top + table.height - source.height),
+        }
+      : {
+          ...source,
+          left: clamp(source.left + delta, table.left, table.left + table.width - source.width),
+        };
+    let bar: AteBox | null = null;
+    if (!stays) {
+      bar = byRow
+        ? { left: table.left, top: nearest.at - origin.top - 1, width: table.width, height: 2 }
+        : { left: nearest.at - origin.left - 1, top: table.top, width: 2, height: table.height };
+    }
+    this.drag.set({ boundary: stays ? null : nearest.boundary, source, ghost, bar });
+  }
+
+  private endDrag() {
+    this.dragStart = null;
+    this.drag.set(null);
+    document.removeEventListener("pointermove", this.onDragMove);
+    document.removeEventListener("pointerup", this.onDragEnd);
+    document.removeEventListener("pointercancel", this.onDragEnd);
+    document.removeEventListener("keydown", this.onDragKeyDown, true);
+  }
+
   private trackPointer(event: PointerEvent) {
     const editor = this.editor();
-    if (editor.isDestroyed) {
+    if (editor.isDestroyed || this.dragStart?.moved) {
       return;
     }
     const target = event.target;
@@ -1173,7 +1414,13 @@ export class AteTableHandlesComponent implements AfterViewInit, OnDestroy {
     }
     this.hideTimeout = setTimeout(() => {
       this.hideTimeout = null;
-      if (!this.menu() && !this.focusInside() && !this.pointerInside && !this.filterMenuOpen()) {
+      if (
+        !this.menu() &&
+        !this.dragStart &&
+        !this.focusInside() &&
+        !this.pointerInside &&
+        !this.filterMenuOpen()
+      ) {
         this.lastCellElement = null;
         this.setHovered(null);
       }
@@ -1347,6 +1594,7 @@ export class AteTableHandlesComponent implements AfterViewInit, OnDestroy {
           }),
         ],
         this.cellsItems(state, target, settings),
+        this.moveItems(state, target, t),
         item("deleteRow", "deleteRow", t.deleteRow, "delete", {
           filtered: t.filteredHeader,
           preview: { kind: "remove", band: "row", edge: "start" },
@@ -1388,6 +1636,7 @@ export class AteTableHandlesComponent implements AfterViewInit, OnDestroy {
           }),
         ],
         this.cellsItems(state, target, settings),
+        this.moveItems(state, target, t),
         item("deleteColumn", "deleteColumn", t.deleteColumn, "delete", {
           filtered: t.filteredDeleteColumn,
           preview: { kind: "remove", band: "column", edge: "start" },
@@ -1400,6 +1649,30 @@ export class AteTableHandlesComponent implements AfterViewInit, OnDestroy {
       .flatMap((group, index) =>
         group.map((entry, position) => ({ ...entry, separated: index > 0 && position === 0 }))
       );
+  }
+
+  private moveItems(
+    state: EditorState,
+    target: AteTableHandleTarget,
+    t: AteTableLabels
+  ): AteHandleMenuItem[] {
+    if (!tableHandleMoveState(state, target).blockedByFilter) {
+      return [];
+    }
+    return [
+      {
+        id: "move",
+        label: target.kind === "row" ? t.moveRow : t.moveColumn,
+        danger: false,
+        separated: false,
+        active: false,
+        checked: null,
+        disabled: true,
+        reason: t.filteredMove,
+        preview: null,
+        run: () => undefined,
+      },
+    ];
   }
 
   /** Merge cells and Split cell, when they apply to what the handle selects */
@@ -1483,6 +1756,7 @@ export class AteTableHandlesComponent implements AfterViewInit, OnDestroy {
 
   private reset() {
     this.clearTimers();
+    this.endDrag();
     this.pointerInside = false;
     this.lastCellElement = null;
     this.menu.set(null);
