@@ -272,6 +272,10 @@ export class ImageUploaderComponent {
 
 Pass in `[config]="{ imageUpload: { handler: uploadHandler, maxSize: 5, allowedTypes: ['image/png', 'image/jpeg', 'image/webp'] } }"` or `[imageUploadHandler]="uploadHandler"`.
 
+### Image Size Buttons (`imageSizes`)
+
+Small, Medium and Large set 300, 500 and 800 px by default. Pass `[imageSizes]="{ small: '33%', medium: '50%', large: '100%' }"` or `imageSizes` in `[config]` (type `AteImageSizesConfig`): a number is a width in px, a `"N%"` string is a share of the content width of the block that holds the image. The height follows the aspect ratio; keys left out keep their default.
+
 ### Image URL Resolver (`imageSrcResolver`)
 
 Maps the `src` stored in the document to the URL the editor displays, without changing the document. Use it for images behind authentication (fetch with a token, display a `blob:` URL). Pass `[imageSrcResolver]="resolve"` or `imageSrcResolver` in `[config]`; type `AteImageSrcResolver = (src: string) => string | Promise<string> | Observable<string>`.
@@ -293,6 +297,10 @@ The built-in `resizableImage` node (exported as `AteResizableImage`) serializes 
 - **`(imageRejected)` (`AteImageRejection`)**: Emitted when a **file** (from clipboard paste, drag-and-drop, toolbar/slash-menu/bubble-menu file picker, or `uploadImage` API) is rejected (`reason: 'invalid-type' | 'too-large' | 'upload-failed'`, `file: File`, `source: 'paste' | 'drop' | 'picker' | 'api'`).
 - **`(pastedImageRejected)` (`AtePastedImageRejection`)**: Emitted when an **`<img src="...">` inside pasted HTML** (e.g. from Google Docs, Notion, or Word) is dropped because its source is unreachable (`reason: 'unreachable'` for `attachment:`, `file:`, `cid:`, foreign `blob:`) or because a base64 image inside pasted HTML failed validation or upload (`reason: 'invalid-type' | 'too-large' | 'upload-failed'`, `src: string`).
 
+### Custom Image Menu Buttons
+
+`imageBubbleMenu: { custom: [{ key: "caption", label: "Add caption", icon: "edit", command: editor => ... }] }` adds buttons to the image bubble menu (same `AteCustomBubbleMenuItem` as `bubbleMenu.custom`). They show before the delete button, only while the editor is editable, and `command` runs with the image selected.
+
 ---
 
 ## 🔤 Font Family and Font Size
@@ -303,6 +311,14 @@ Opt-in: `toolbar: { fontFamily: true, fontSize: true }` and/or `bubbleMenu: { fo
 - Font size: `− 16 +` at rest, neighbouring sizes `15 16 17` on hover. Click a neighbour (one pixel), hold (repeats) or drag (scrolls); the middle opens a row of sizes, "Default", a slider and a size field. `Mod+Shift+.` / `Mod+Shift+,` step the size when the size menu is enabled.
 - Choices: `fonts: { families: [{ label, value }], sizes: ["16px", ...] }` (defaults `ATE_DEFAULT_FONT_FAMILIES`, `ATE_DEFAULT_FONT_SIZES`). The editor does not load fonts: list fonts the app loads.
 - Stored as `textStyle` attributes (`<span style="font-family; font-size">`), exported to Markdown as HTML blocks, kept on paste while the matching menu is shown, unless `paste.fontFamilies` / `paste.fontSizes` say otherwise.
+
+## 🖼️ Several Images
+
+Opt-in (`enableImageMultiSelect: true`, default `false`): Ctrl/Cmd + click adds an image to the selection or removes it, a plain click selects one image.
+
+- Selection: `AteImageSetSelection`, one range per image (like `CellSelection`). `ateSelectedImagePositions(selection)` lists the selected images, `ateImageSelection(doc, positions)` builds the selection (one image gives a `NodeSelection`).
+- Side handle of a selected image: every selected image gets the dragged width, each with its own aspect ratio, in one transaction.
+- Image bubble menu with several images: only size, alignment and delete, applied to all of them; change and download are hidden.
 
 ## 📊 Table Sorting
 
@@ -322,6 +338,23 @@ Opt-in (`enableTableFilter: true`, default `false`; works with or without `enabl
 - The row holding the cursor stays visible while edited; a filter that hides it moves the cursor to the column header cell.
 - With hidden rows, copy / cut / paste / typing (also mobile, IME, autocorrect) / Delete / Backspace / arrows / Tab touch visible rows only; cut removes no row; a copy that crosses no hidden row is unchanged (no header added). Rows a paste adds go after the last filled row and stay visible until the filters change; a pasted grid wider than the table is left to the default paste (the table grows, filters removed; cleared first when its rows would land on hidden rows). Row, cell and formatting transactions that would alter hidden rows and drag are blocked while the selection covers hidden rows; delete column / delete table / header row to body cells / column to header cells are blocked while the table has hidden rows (the delete column, delete table and header toggle buttons are disabled); the block handle still drags whole tables.
 - From code: `setTableColumnFilter(column, filter | null, tablePos?)` with `AteTableFilter` (`{ kind: "text", query }`, `{ kind: "values", values }`, `{ kind: "number", min?, max? }`, `{ kind: "date", from?, to? }` as `yyyy-mm-dd`), `clearTableFilters(tablePos?)`, `revealTableRow(pos)` before selecting or scrolling into a row a filter may hide.
+
+## 🔲 Table Handles
+
+Opt-in (`enableTableHandles: true`, default `false`, reactive). Replaces the table and cell bubble menus (`showTableMenu`, `showCellMenu` ignored while on) with "select, then act":
+
+- Hovering a table shows handles (`⋮⋮`) on the row and the column under the pointer and at the table corner, outside the document; they go away when the pointer leaves. Touch: a tap on a cell shows them until a tap outside. Clicking a cell to type opens nothing. A handle scrolled out of the editor is hidden and its menu closes.
+- Row handle: selects the row; menu Insert above / Insert below / Merge cells or Split cell (when they apply) / Delete row. Delete or Backspace on a whole selected row deletes it.
+- Column handle: selects the column; menu Sort ascending / descending and Filter… (with `enableTableSort` / `enableTableFilter` and a header row), Insert left / right, Merge cells or Split cell (when they apply), Delete column. While editable, header cells lose their column menu button (the sort arrow stays); read-only is unchanged.
+- Merged cells: the row handle selects every row the first and last cells of its row cover, the column handle every column the top and bottom cells of its column cover; insert, delete, Delete / Backspace and the previews act on all of them. A merged cell in between does not widen the selection (deleting shrinks it).
+- Each handle, menu, `+` or Delete / Backspace action starts a new undo step (undo never also reverts the typing before it).
+- Table handle: Header row and Header column switches (`aria-checked`), Delete table. `+` between two handles inserts a row or a column there.
+- Previews (band about to be deleted, insertion line) are an overlay: no transaction, history or collaboration update.
+- Cell range that is not a whole row or column: Merge cells / Split cell, enabled by `can().mergeCells()` / `can().splitCell()`.
+- `tableBubbleMenu` keys set to `false` remove the matching handle items (`addRowBefore`, `addRowAfter` + row `+`, `deleteRow` + Delete / Backspace on a whole row, `addColumnBefore`, `addColumnAfter` + column `+`, `deleteColumn`, `toggleHeaderRow`, `toggleHeaderColumn`, `deleteTable`); `cellBubbleMenu` removes Merge cells / Split cell from the menus and the range bar.
+- Read-only: no handle, `+`, menu or range bar. With hidden rows (filter), Delete column, Delete table, the header switches, inserting above or deleting the header row, Insert left / right and the column `+` (a new column drops the filters), and Merge cells over hidden rows or across rows are disabled with the reason written in the menu or the range bar. A row inserted from a handle, or kept shown by the cursor when a handle opens, stays visible until the filters change.
+- Keyboard: Shift+F10 in a cell focuses its row handle, Tab reaches the other handles, Enter opens, arrows / Home / End move, Escape closes and refocuses the handle (Escape on a handle returns to the text).
+- Tokens: `--ate-table-handle-background`, `--ate-table-handle-border-color`, `--ate-table-handle-color`, `--ate-table-handle-active-background`, `--ate-table-handle-active-color`, `--ate-table-preview-remove-background`, `--ate-table-preview-remove-border-color`, `--ate-table-preview-insert-color`.
 
 ## 📋 Paste Settings (`paste`)
 

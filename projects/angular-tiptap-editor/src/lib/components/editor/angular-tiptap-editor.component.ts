@@ -49,6 +49,8 @@ import { AtePaste } from "../../extensions/ate-paste.extension";
 import { AteTableExtension } from "../../extensions/ate-table.extension";
 import { AteSourceStyles } from "../../extensions/ate-source-styles.extension";
 import { AteTableSort, refreshTableSort } from "../../extensions/ate-table-sort.extension";
+import { AteTableHandles } from "../../extensions/ate-table-handles.extension";
+import { AteImageMultiSelect } from "../../extensions/ate-image-multi-select.extension";
 import { AteTocNodeOptions } from "../table-of-contents/ate-toc-node.component";
 import { AteTiptapStateExtension } from "../../extensions/ate-tiptap-state.extension";
 import { AteToolbarComponent } from "../toolbar/ate-toolbar.component";
@@ -57,6 +59,8 @@ import { AteImageBubbleMenuComponent } from "../bubble-menus/image/ate-image-bub
 import { AteTableBubbleMenuComponent } from "../bubble-menus/table/ate-table-bubble-menu.component";
 import { AteCellBubbleMenuComponent } from "../bubble-menus/table/ate-cell-bubble-menu.component";
 import { AteTableColumnMenuComponent } from "../bubble-menus/table/ate-table-column-menu.component";
+import { AteTableHandlesComponent } from "../bubble-menus/table/ate-table-handles.component";
+import { AteTableRangeBarComponent } from "../bubble-menus/table/ate-table-range-bar.component";
 import { AteLinkBubbleMenuComponent } from "../bubble-menus/link/ate-link-bubble-menu.component";
 import { AteColorBubbleMenuComponent } from "../bubble-menus/color/ate-color-bubble-menu.component";
 import { AteFontBubbleMenuComponent } from "../bubble-menus/font/ate-font-bubble-menu.component";
@@ -126,6 +130,7 @@ import { concat, defer, Observable, of, tap } from "rxjs";
 import {
   AteImageUploadHandler,
   AteImageSrcResolver,
+  AteImageSizesConfig,
   AteImageUploadOptions,
   AteImageUploadResult,
   AteImageRejection,
@@ -180,6 +185,8 @@ import { ATE_EFFECT_OPTIONS } from "../../utils/ate-effect.utils";
     AteTableBubbleMenuComponent,
     AteCellBubbleMenuComponent,
     AteTableColumnMenuComponent,
+    AteTableHandlesComponent,
+    AteTableRangeBarComponent,
     AteSlashCommandsComponent,
     AteLinkBubbleMenuComponent,
     AteColorBubbleMenuComponent,
@@ -253,6 +260,7 @@ import { ATE_EFFECT_OPTIONS } from "../../utils/ate-effect.utils";
           [editor]="editor()!"
           [config]="finalImageBubbleMenuConfig()"
           [imageUpload]="finalImageUploadConfig()"
+          [sizes]="finalImageSizesConfig()"
           [style.display]="editorFullyInitialized() ? 'block' : 'none'"></ate-image-bubble-menu>
       }
 
@@ -293,7 +301,9 @@ import { ATE_EFFECT_OPTIONS } from "../../utils/ate-effect.utils";
       }
 
       <!-- Table Menu -->
-      @if (finalEditable() && finalShowTableBubbleMenu() && editor()) {
+      @if (
+        finalEditable() && finalShowTableBubbleMenu() && !finalEnableTableHandles() && editor()
+      ) {
         <ate-table-bubble-menu
           [editor]="editor()!"
           [config]="finalTableBubbleMenuConfig()"
@@ -301,18 +311,33 @@ import { ATE_EFFECT_OPTIONS } from "../../utils/ate-effect.utils";
       }
 
       <!-- Cell Menu -->
-      @if (finalEditable() && finalShowCellBubbleMenu() && editor()) {
+      @if (
+        finalEditable() && finalShowCellBubbleMenu() && !finalEnableTableHandles() && editor()
+      ) {
         <ate-cell-bubble-menu
           [editor]="editor()!"
           [config]="finalCellBubbleMenuConfig()"
           [style.display]="editorFullyInitialized() ? 'block' : 'none'"></ate-cell-bubble-menu>
       }
 
+      @if (finalEditable() && !mergedDisabled() && finalEnableTableHandles() && editor()) {
+        <ate-table-handles
+          [editor]="editor()!"
+          [enableSort]="finalEnableTableSort()"
+          [enableFilter]="finalEnableTableFilter()"
+          [tableMenu]="finalTableBubbleMenuConfig()"
+          [cellMenu]="finalCellBubbleMenuConfig()" />
+        <ate-table-range-bar
+          [editor]="editor()!"
+          [config]="finalCellBubbleMenuConfig()"
+          [style.display]="editorFullyInitialized() ? 'block' : 'none'"></ate-table-range-bar>
+      }
+
       <!-- Table Column Menu -->
       @if (editor() && (finalEnableTableSort() || finalEnableTableFilter())) {
         <ate-table-column-menu
           [editor]="editor()!"
-          [enableSort]="finalEnableTableSort()"
+          [enableSort]="finalEnableTableSort() && !finalEnableTableHandles()"
           [enableFilter]="finalEnableTableFilter()" />
       }
 
@@ -485,6 +510,18 @@ import { ATE_EFFECT_OPTIONS } from "../../utils/ate-effect.utils";
           var(--ate-primary, #2563eb),
           transparent 95%
         );
+        --ate-table-handle-background: var(--ate-surface, #ffffff);
+        --ate-table-handle-border-color: var(--ate-border, #e2e8f0);
+        --ate-table-handle-color: var(--ate-text-secondary, #64748b);
+        --ate-table-handle-active-background: var(--ate-primary, #2563eb);
+        --ate-table-handle-active-color: var(--ate-primary-contrast, #ffffff);
+        --ate-table-preview-remove-background: color-mix(
+          in srgb,
+          var(--ate-error-color, #c53030),
+          transparent 88%
+        );
+        --ate-table-preview-remove-border-color: var(--ate-error-color, #c53030);
+        --ate-table-preview-insert-color: var(--ate-primary, #2563eb);
 
         /* Floating UI & Tooltips */
         --ate-tooltip-bg: var(--ate-code-block-background, #0f172a);
@@ -911,7 +948,8 @@ import { ATE_EFFECT_OPTIONS } from "../../utils/ate-effect.utils";
       }
 
       :host ::ng-deep .ProseMirror img.ProseMirror-selectednode,
-      :host ::ng-deep .resizable-image-container.selected img {
+      :host ::ng-deep .resizable-image-container.selected img,
+      :host ::ng-deep .ate-image-set-selected img {
         border-color: var(--ate-image-selected-color);
         transition: all 0.2s ease;
       }
@@ -1321,7 +1359,13 @@ export class AngularTiptapEditorComponent implements AfterViewInit, OnDestroy {
   enableTableSort = input<boolean | undefined, unknown>(undefined, {
     transform: transformBooleanInput,
   });
+  enableImageMultiSelect = input<boolean | undefined, unknown>(undefined, {
+    transform: transformBooleanInput,
+  });
   enableTableFilter = input<boolean | undefined, unknown>(undefined, {
+    transform: transformBooleanInput,
+  });
+  enableTableHandles = input<boolean | undefined, unknown>(undefined, {
     transform: transformBooleanInput,
   });
   slashCommands = input<AteSlashCommandsConfig | undefined>(undefined);
@@ -1352,6 +1396,8 @@ export class AngularTiptapEditorComponent implements AfterViewInit, OnDestroy {
     transform: transformBooleanInput,
   });
   imageBubbleMenu = input<Partial<AteImageBubbleMenuConfig> | undefined>(undefined);
+  /** Widths of the Small, Medium and Large buttons of the image bubble menu, in px or as a percentage */
+  imageSizes = input<AteImageSizesConfig | undefined>(undefined);
 
   // Configuration de la toolbar
   toolbar = input<Partial<AteToolbarConfig> | undefined>(undefined);
@@ -1445,6 +1491,7 @@ export class AngularTiptapEditorComponent implements AfterViewInit, OnDestroy {
   private _characterCount = signal<number>(0);
   private _wordCount = signal<number>(0);
   private _isDragOver = signal<boolean>(false);
+  private draggingFromEditor = false;
   private _editorFullyInitialized = signal<boolean>(false);
   /** Technical config the current editor was created with, see `technicalConfig()` */
   private editorTechnicalConfig: unknown[] | null = null;
@@ -1585,6 +1632,11 @@ export class AngularTiptapEditorComponent implements AfterViewInit, OnDestroy {
     () => this.showImageBubbleMenu() ?? this.effectiveConfig().showImageBubbleMenu ?? true
   );
 
+  readonly finalImageSizesConfig = computed<AteImageSizesConfig>(() => ({
+    ...this.effectiveConfig().imageSizes,
+    ...this.imageSizes(),
+  }));
+
   readonly finalImageBubbleMenuConfig = computed(() => {
     const fromInput = this.imageBubbleMenu();
     const fromConfig = this.effectiveConfig().imageBubbleMenu;
@@ -1684,6 +1736,12 @@ export class AngularTiptapEditorComponent implements AfterViewInit, OnDestroy {
   );
   readonly finalEnableTableFilter = computed(
     () => this.enableTableFilter() ?? this.effectiveConfig().enableTableFilter ?? false
+  );
+  readonly finalEnableTableHandles = computed(
+    () => this.enableTableHandles() ?? this.effectiveConfig().enableTableHandles ?? false
+  );
+  readonly finalEnableImageMultiSelect = computed(
+    () => this.enableImageMultiSelect() ?? this.effectiveConfig().enableImageMultiSelect ?? false
   );
   readonly finalBlockControls = computed(
     () => this.blockControls() ?? this.effectiveConfig().blockControls ?? "none"
@@ -1900,13 +1958,14 @@ export class AngularTiptapEditorComponent implements AfterViewInit, OnDestroy {
       }
     });
 
-    // Effect to redraw the table column buttons when the language or table sort/filter flags change
+    // Effect to redraw the table column buttons when the language or a table column flag changes
     effect(() => {
       const editor = this.editor();
       this.currentTranslations();
       this.tableDecimalSeparator();
       this.finalEnableTableSort();
       this.finalEnableTableFilter();
+      this.finalEnableTableHandles();
 
       if (editor) {
         untracked(() => refreshTableSort(editor));
@@ -2124,6 +2183,9 @@ export class AngularTiptapEditorComponent implements AfterViewInit, OnDestroy {
         },
         srcResolver: () => this.editorCommandsService.srcResolver,
       }),
+      AteImageMultiSelect.configure({
+        enabled: () => untracked(() => this.finalEnableImageMultiSelect()),
+      }),
       AtePastedImage.configure({
         shouldRehost: () => this.editorCommandsService.hasUploadHandler,
         rehost: file => this.editorCommandsService.rehostImage(file, this.getImageUploadOptions()),
@@ -2144,6 +2206,15 @@ export class AngularTiptapEditorComponent implements AfterViewInit, OnDestroy {
         enableFilter: () => untracked(() => this.finalEnableTableFilter()),
         labels: () => untracked(() => this.currentTranslations().table),
         decimalSeparator: () => untracked(() => this.tableDecimalSeparator()),
+        columnButtons: () => untracked(() => !this.finalEnableTableHandles()),
+      }),
+      AteTableHandles.configure({
+        enabled: () =>
+          untracked(
+            () =>
+              this.finalEnableTableHandles() &&
+              this.finalTableBubbleMenuConfig().deleteRow !== false
+          ),
       }),
       Markdown,
       registerAngularComponent(this.injector, AteTocNodeOptions),
@@ -2414,6 +2485,11 @@ export class AngularTiptapEditorComponent implements AfterViewInit, OnDestroy {
   }
 
   onDragOver(event: DragEvent) {
+    // Content dragged from this editor is moved by ProseMirror, never uploaded.
+    this.draggingFromEditor = !!this.editor()?.view.dragging;
+    if (this.draggingFromEditor) {
+      return;
+    }
     event.preventDefault();
     event.stopPropagation();
     this._isDragOver.set(true);
@@ -2421,10 +2497,18 @@ export class AngularTiptapEditorComponent implements AfterViewInit, OnDestroy {
 
   onDrop(event: DragEvent) {
     const editor = this.editor();
-    if (editor) {
-      this.editorCommandsService.handleImageDrop(editor, event, this.getImageUploadOptions());
-      this._isDragOver.set(false);
+    if (!editor) {
+      return;
     }
+    // ProseMirror clears view.dragging in its own drop handler, before the event bubbles up here.
+    const fromEditor = this.draggingFromEditor || !!editor.view.dragging;
+    this.draggingFromEditor = false;
+    this._isDragOver.set(false);
+    // Chromium also puts a dragged <img> in dataTransfer.files: uploading it would add a copy.
+    if (fromEditor) {
+      return;
+    }
+    this.editorCommandsService.handleImageDrop(editor, event, this.getImageUploadOptions());
   }
 
   private getImageUploadOptions(): AteImageUploadOptions {
